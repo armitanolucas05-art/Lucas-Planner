@@ -412,12 +412,25 @@
 
   <div class="section-header" style="margin-top:28px">
     <div class="section-title" id="distRealTitle">Registro real</div>
-    <div class="date-nav" style="padding:0">
+    <div class="date-nav" style="padding:0;gap:6px">
       <button class="date-nav-btn" onclick="changeDistDay(-1)">‹</button>
+      <button class="today-btn" onclick="goDistToday()">Hoy</button>
       <button class="date-nav-btn" onclick="changeDistDay(1)">›</button>
     </div>
   </div>
-  <div id="distRealForm"></div>
+  <div style="margin-bottom:12px">
+    <button class="btn btn-ghost btn-sm" onclick="copyIdealToDay()">📋 Copiar el ideal a este día</button>
+  </div>
+  <div class="dist-top-grid">
+    <div>
+      <div class="dash-card-title">Grilla del día — tocá un bloque para asignar lo que hiciste</div>
+      <div class="dist-grid" id="distRealGrid"></div>
+    </div>
+    <div>
+      <div class="dash-card-title">Ideal vs real del día</div>
+      <div class="dist-card" id="distRealForm"></div>
+    </div>
+  </div>
 </div>
 
 <!-- PICKER DE CATEGORIA PARA UN BLOQUE -->
@@ -687,9 +700,10 @@ let categoriasGenerales = []; // {id, nombre, color, createdAt} — categorías 
 let calViewDate = new Date();       // mes que muestra el mini-calendario de repeticion
 let selectedRecurringDates = [];    // fechas puntuales elegidas para una tarea recurrente ('YYYY-MM-DD')
 let distribucionIdeal = {bloques:new Array(48).fill(null)}; // 48 bloques de 30' -> id de categoria o null
-let distribucionReal = {}; // { 'YYYY-MM-DD': {catId: horas} }
+let distribucionReal = {}; // { 'YYYY-MM-DD': {bloques:[48 catId|null]|null, horas:{catId:h}} } (horas = carga manual vieja)
 let distDate = new Date(); // dia mostrado en el registro real de Distribución diaria
 let distPickerIndex = null;
+let distPickerTarget = 'ideal'; // 'ideal' | 'real'
 
 // Set original de categorías — usado UNA sola vez para migrar a la hoja "Categorias"
 // las que ya estén en uso; no se usa para renderizar la UI.
@@ -809,7 +823,7 @@ function addCategoriaGeneral(){
 }
 function deleteCategoriaGeneral(id){
   const enUsoIdeal=distribucionIdeal.bloques.some(b=>b===id);
-  const enUsoReal=Object.values(distribucionReal).some(day=>day&&day[id]!==undefined);
+  const enUsoReal=Object.keys(distribucionReal).some(d=>{const e=getDistEntry(d);return (e.bloques&&e.bloques.some(b=>b===id))||e.horas[id]!==undefined;});
   const msg=(enUsoIdeal||enUsoReal)
     ? 'Esta categoría se usa en la Distribución diaria. ¿Eliminarla igual? (los bloques que la usaban quedan sin asignar)'
     : '¿Eliminar esta categoría general?';
@@ -819,6 +833,13 @@ function deleteCategoriaGeneral(id){
     distribucionIdeal.bloques=distribucionIdeal.bloques.map(b=>b===id?null:b);
     queueChange('saveDistribucionIdeal',distribucionIdeal);
   }
+  Object.keys(distribucionReal).forEach(d=>{
+    const e=getDistEntry(d);
+    if(e.bloques&&e.bloques.some(b=>b===id)){
+      e.bloques=e.bloques.map(b=>b===id?null:b);
+      queueDistReal(d);
+    }
+  });
   saveLocal(); queueChange('deleteCategoriaGeneral',{id});
   showToast('Categoría general eliminada');
   renderCategoriasGeneralesConfig();
@@ -938,27 +959,43 @@ function renderDistribucion(){
   renderDistSummary();
   renderDistReal();
 }
-function renderDistGrid(){
-  const el=document.getElementById('distGrid');
+// Devuelve la entrada normalizada de un día. Las cargas viejas eran {catId: horas};
+// ahora son {bloques:[48]|null, horas:{...}}. Se migra en el momento, sin perder nada.
+function getDistEntry(dStr){
+  let e=distribucionReal[dStr];
+  if(!e||typeof e!=='object') e={bloques:null,horas:{}};
+  else if(!('bloques' in e)&&!('horas' in e)) e={bloques:null,horas:e};
+  if(!Array.isArray(e.bloques)||e.bloques.length!==48) e.bloques=null;
+  if(!e.horas||typeof e.horas!=='object') e.horas={};
+  distribucionReal[dStr]=e;
+  return e;
+}
+function countBloques(bloques){
+  const counts={};
+  (bloques||[]).forEach(catId=>{ if(catId) counts[catId]=(counts[catId]||0)+0.5; });
+  return counts;
+}
+function renderBlockGrid(elId,bloques,target){
+  const el=document.getElementById(elId);
   if(!el) return;
   let html='';
   for(let i=0;i<48;i++){
-    const catId=distribucionIdeal.bloques[i];
+    const catId=bloques?bloques[i]:null;
     const info=catId?getCatGeneralInfo(catId):null;
     const bg=info?catBg(info.color):'transparent';
     const color=info?info.color:'var(--muted)';
-    html+=`<div class="dist-block" style="background:${bg};color:${color}" onclick="openDistPicker(${i})">
-      <span class="dist-block-time">${distTimeLabel(i)}</span>
-      <span class="dist-block-cat">${info?info.nombre:'— sin asignar —'}</span>
-    </div>`;
+    html+='<div class="dist-block" style="background:'+bg+';color:'+color+'" onclick="openDistPicker('+i+',\''+target+'\')">'
+      +'<span class="dist-block-time">'+distTimeLabel(i)+'</span>'
+      +'<span class="dist-block-cat">'+(info?info.nombre:'— sin asignar —')+'</span>'
+      +'</div>';
   }
   el.innerHTML=html;
 }
+function renderDistGrid(){ renderBlockGrid('distGrid',distribucionIdeal.bloques,'ideal'); }
 function renderDistSummary(){
   const el=document.getElementById('distSummaryTable');
   if(!el) return;
-  const counts={};
-  distribucionIdeal.bloques.forEach(catId=>{ if(catId) counts[catId]=(counts[catId]||0)+0.5; });
+  const counts=countBloques(distribucionIdeal.bloques);
   const cats=Object.keys(counts);
   if(!cats.length){
     el.innerHTML='<p style="font-size:12px;color:var(--muted)">Todavía no asignaste ningún bloque de la grilla.</p>';
@@ -975,9 +1012,11 @@ function renderDistSummary(){
     +'<td style="text-align:right;padding-top:8px;color:var(--muted);border-top:1px solid var(--border)">'+totalAsignado+'h / 24h</td></tr>'
     +'</tbody></table>';
 }
-function openDistPicker(i){
+function openDistPicker(i,target){
   distPickerIndex=i;
-  document.getElementById('distPickerTitle').textContent='Bloque '+distTimeLabel(i);
+  distPickerTarget=target||'ideal';
+  const prefix=distPickerTarget==='real'?('Día '+formatShort(distDate)+' · '):'Ideal · ';
+  document.getElementById('distPickerTitle').textContent=prefix+'bloque '+distTimeLabel(i);
   const list=document.getElementById('distPickerList');
   const sorted=[...categoriasGenerales].sort((a,b)=>a.nombre.localeCompare(b.nombre));
   let html='<button class="btn btn-ghost" style="justify-content:flex-start" onclick="setDistBlock(null)">— Vaciar bloque —</button>';
@@ -987,13 +1026,26 @@ function openDistPicker(i){
 }
 function closeDistPicker(){document.getElementById('distPickerOverlay').classList.remove('open');distPickerIndex=null;}
 function closeDistPickerOnBg(e){if(e.target===document.getElementById('distPickerOverlay'))closeDistPicker();}
+function queueDistReal(dStr){
+  const e=getDistEntry(dStr);
+  queueChange('saveDistribucionReal',{date:dStr,bloques:e.bloques||[],horas:e.horas||{},createdAt:new Date().toISOString()});
+}
 function setDistBlock(catId){
   if(distPickerIndex===null) return;
-  distribucionIdeal.bloques[distPickerIndex]=catId;
-  saveLocal();
-  queueChange('saveDistribucionIdeal',distribucionIdeal);
-  renderDistGrid();
-  renderDistSummary();
+  if(distPickerTarget==='real'){
+    const dStr=dateKey(distDate);
+    const e=getDistEntry(dStr);
+    if(!e.bloques) e.bloques=new Array(48).fill(null);
+    e.bloques[distPickerIndex]=catId;
+    saveLocal();
+    queueDistReal(dStr);
+  } else {
+    distribucionIdeal.bloques[distPickerIndex]=catId;
+    saveLocal();
+    queueChange('saveDistribucionIdeal',distribucionIdeal);
+    renderDistGrid();
+    renderDistSummary();
+  }
   renderDistReal();
   closeDistPicker();
 }
@@ -1002,46 +1054,63 @@ function changeDistDay(delta){
   distDate.setDate(distDate.getDate()+delta);
   renderDistReal();
 }
+function goDistToday(){ distDate=new Date(); renderDistReal(); }
+function copyIdealToDay(){
+  if(!distribucionIdeal.bloques.some(b=>b)){showToast('Armá primero la grilla ideal','error');return;}
+  const dStr=dateKey(distDate);
+  const e=getDistEntry(dStr);
+  if(e.bloques&&e.bloques.some(b=>b)&&!confirm('Este día ya tiene bloques cargados. ¿Reemplazarlos con el ideal?')) return;
+  e.bloques=[...distribucionIdeal.bloques];
+  saveLocal(); queueDistReal(dStr);
+  showToast('Ideal copiado a este día ✓');
+  renderDistReal();
+}
+function fmtH(n){ return (Math.round(n*10)/10).toString().replace('.',','); }
 function renderDistReal(){
   const titleEl=document.getElementById('distRealTitle');
   if(!titleEl) return;
   titleEl.textContent='Registro real — '+formatDate(distDate);
   const dStr=dateKey(distDate);
-  const counts={};
-  distribucionIdeal.bloques.forEach(catId=>{ if(catId) counts[catId]=(counts[catId]||0)+0.5; });
-  const cats=Object.keys(counts);
-  const real=distribucionReal[dStr]||{};
+  const e=getDistEntry(dStr);
+  renderBlockGrid('distRealGrid',e.bloques,'real');
+
+  const idealCounts=countBloques(distribucionIdeal.bloques);
+  const painted=!!(e.bloques&&e.bloques.some(b=>b));
+  const legacy=!painted&&Object.keys(e.horas).length>0;
+  const realCounts=painted?countBloques(e.bloques):(legacy?e.horas:{});
+
   const el=document.getElementById('distRealForm');
+  const cats=[...new Set([...Object.keys(idealCounts),...Object.keys(realCounts)])];
   if(!cats.length){
-    el.innerHTML='<p style="color:var(--muted);font-size:13px">Armá primero la grilla ideal de arriba — el registro real se arma solo con las categorías que uses ahí.</p>';
+    el.innerHTML='<p style="font-size:12px;color:var(--muted)">Pintá los bloques de este día (o copiá el ideal) y acá aparece la comparación contra el ideal.</p>';
     return;
   }
-  el.innerHTML=cats.sort((a,b)=>counts[b]-counts[a]).map(catId=>{
+  const totalReal=Object.values(realCounts).reduce((a,v)=>a+(parseFloat(v)||0),0);
+  const sinAsignar=Math.max(0,24-totalReal);
+  cats.sort((a,b)=>(idealCounts[b]||0)-(idealCounts[a]||0)||(parseFloat(realCounts[b])||0)-(parseFloat(realCounts[a])||0));
+  let rows='';
+  cats.forEach(catId=>{
     const info=getCatGeneralInfo(catId);
-    const ideal=counts[catId];
-    const actual=real[catId]!==undefined?real[catId]:'';
-    const actualNum=parseFloat(actual)||0;
-    const pct=ideal?Math.min(100,Math.round(actualNum/ideal*100)):0;
-    return '<div class="dist-real-row">'
-      +'<div class="dist-real-head">'+catGeneralTag(catId)+'<span style="font-size:12px;color:var(--muted)">Ideal: '+ideal+'h</span></div>'
-      +'<div class="dist-real-input-row">'
-      +'<input type="number" step="0.5" min="0" class="form-input dist-real-input" id="distReal_'+catId+'" value="'+actual+'" placeholder="Horas reales" onchange="saveDistRealValue(\''+catId+'\')">'
-      +'<span style="font-size:12px;font-weight:700;color:'+(pct>=100?'var(--accent3)':'var(--muted)')+'">'+pct+'%</span>'
-      +'</div>'
-      +'<div class="bar-track" style="height:8px;margin-top:8px"><div class="bar-fill" style="width:'+pct+'%;background:'+info.color+'"></div></div>'
-      +'</div>';
-  }).join('');
-}
-function saveDistRealValue(catId){
-  const dStr=dateKey(distDate);
-  const raw=document.getElementById('distReal_'+catId).value;
-  const val=parseFloat(raw);
-  if(!distribucionReal[dStr]) distribucionReal[dStr]={};
-  if(isNaN(val)) delete distribucionReal[dStr][catId];
-  else distribucionReal[dStr][catId]=val;
-  saveLocal();
-  queueChange('saveDistribucionReal',{date:dStr,horas:distribucionReal[dStr],createdAt:new Date().toISOString()});
-  renderDistReal();
+    const ideal=idealCounts[catId]||0;
+    const real=parseFloat(realCounts[catId])||0;
+    const diff=real-ideal;
+    const pct=ideal?Math.min(100,Math.round(real/ideal*100)):(real>0?100:0);
+    const ok=Math.abs(diff)<=0.5;
+    const diffColor=ok?'var(--accent3)':'var(--accent4)';
+    const diffTxt=(diff>0?'+':'')+fmtH(diff)+'h';
+    rows+='<tr><td style="padding:7px 0"><span class="categoria-dot" style="background:'+info.color+';display:inline-block;margin-right:6px"></span>'+info.nombre+'</td>'
+      +'<td style="text-align:right">'+fmtH(ideal)+'h</td>'
+      +'<td style="text-align:right;font-weight:700">'+fmtH(real)+'h</td>'
+      +'<td style="text-align:right;font-weight:700;color:'+diffColor+'">'+diffTxt+'</td></tr>'
+      +'<tr><td colspan="4" style="padding:0 0 6px"><div class="bar-track" style="height:6px"><div class="bar-fill" style="width:'+pct+'%;background:'+info.color+'"></div></div></td></tr>';
+  });
+  el.innerHTML=(legacy?'<p style="font-size:11px;color:var(--muted);margin-bottom:8px">Este día tiene horas cargadas a mano (antes de la grilla). Pintá los bloques para reemplazarlas.</p>':'')
+    +'<table class="dist-summary-tbl"><thead><tr style="color:var(--muted);font-size:11px;text-transform:uppercase">'
+    +'<td>Categoría</td><td style="text-align:right">Ideal</td><td style="text-align:right">Real</td><td style="text-align:right">Dif.</td></tr></thead><tbody>'
+    +rows
+    +'<tr><td style="padding-top:8px;color:var(--muted);border-top:1px solid var(--border)">Registrado</td>'
+    +'<td colspan="3" style="text-align:right;padding-top:8px;color:var(--muted);border-top:1px solid var(--border)">'+fmtH(totalReal)+'h / 24h · sin asignar '+fmtH(sinAsignar)+'h</td></tr>'
+    +'</tbody></table>';
 }
 
 // ═══ MINI CALENDARIO (repeticion por fechas puntuales) ═══
@@ -1219,7 +1288,7 @@ async function syncFromSheets(){
   const remoteDistReal=Array.isArray(data.distribucionReal)?data.distribucionReal.filter(r=>r&&r.date):[];
   if(remoteDistReal.length>0){
     const merged={...distribucionReal};
-    remoteDistReal.forEach(r=>{ merged[r.date]=(r.horas&&typeof r.horas==='object')?r.horas:{}; });
+    remoteDistReal.forEach(r=>{ merged[r.date]={bloques:(Array.isArray(r.bloques)&&r.bloques.length===48)?r.bloques:null,horas:(r.horas&&typeof r.horas==='object')?r.horas:{}}; });
     distribucionReal=merged;
   }
 
