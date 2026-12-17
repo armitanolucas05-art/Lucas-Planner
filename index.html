@@ -790,6 +790,13 @@ function getCatGeneralInfo(catId){
   if(c) return {nombre:c.nombre, color:c.color||'#7070a0'};
   return {nombre:catId||'Sin categoría', color:'#7070a0'};
 }
+// Un bloque real puede ser "catId" o "catId|subId". El ideal siempre usa solo catId.
+function splitBlock(v){ if(!v) return {cat:null,sub:null}; const p=String(v).split('|'); return {cat:p[0],sub:p[1]||null}; }
+function getSubInfo(catId,subId){
+  const c=categoriasGenerales.find(c=>c.id===catId);
+  const s=c&&Array.isArray(c.subcategorias)?c.subcategorias.find(s=>s.id===subId):null;
+  return s?{nombre:s.nombre}:{nombre:subId};
+}
 function catGeneralTag(catId){
   const info=getCatGeneralInfo(catId);
   return `<span class="tag" style="background:${catBg(info.color)};color:${info.color}">${info.nombre}</span>`;
@@ -807,7 +814,44 @@ function renderCategoriasGeneralesConfig(){
   if(!categoriasGenerales.length){el.innerHTML='<p style="margin-top:4px">Todavía no hay categorías generales creadas.</p>';return;}
   el.innerHTML=[...categoriasGenerales].sort((a,b)=>a.nombre.localeCompare(b.nombre)).map(c=>
     '<div class="categoria-row"><div class="categoria-dot" style="background:'+c.color+'"></div><div class="categoria-name">'+c.nombre+'</div><button class="icon-btn" onclick="deleteCategoriaGeneral(\''+c.id+'\')">🗑️</button></div>'
+    +'<div style="margin:0 0 10px 22px">'
+    +(c.subcategorias||[]).map(s=>'<span class="tag" style="background:'+catBg(c.color)+';color:'+c.color+';margin:0 6px 6px 0;display:inline-flex;align-items:center;gap:6px">'+s.nombre+' <span style="cursor:pointer;opacity:.7" onclick="deleteSubcategoria(\''+c.id+'\',\''+s.id+'\')">✕</span></span>').join('')
+    +'<div style="display:flex;gap:6px;margin-top:4px"><input class="form-input" id="newSub_'+c.id+'" placeholder="Nueva subcategoría de '+c.nombre+'" style="flex:1"/><button class="btn btn-ghost btn-sm" onclick="addSubcategoria(\''+c.id+'\')">+ Sub</button></div>'
+    +'</div>'
   ).join('');
+}
+function addSubcategoria(catId){
+  const c=categoriasGenerales.find(c=>c.id===catId);
+  const inp=document.getElementById('newSub_'+catId);
+  if(!c||!inp) return;
+  const nombre=inp.value.trim();
+  if(!nombre){showToast('Escribí un nombre','error');return;}
+  if(!Array.isArray(c.subcategorias)) c.subcategorias=[];
+  if(c.subcategorias.some(s=>s.nombre.toLowerCase()===nombre.toLowerCase())){showToast('Ya existe esa subcategoría','error');return;}
+  let base=nombre.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'')||'sub';
+  let id=base,i=1;
+  while(c.subcategorias.some(s=>s.id===id)) id=base+'_'+(++i);
+  c.subcategorias.push({id,nombre});
+  saveLocal(); queueChange('saveCategoriaGeneral',c);
+  showToast('Subcategoría creada ✓');
+  renderCategoriasGeneralesConfig();
+}
+function deleteSubcategoria(catId,subId){
+  const c=categoriasGenerales.find(c=>c.id===catId);
+  if(!c) return;
+  const enUso=Object.keys(distribucionReal).some(d=>{const e=getDistEntry(d);return e.bloques&&e.bloques.some(b=>b===catId+'|'+subId);});
+  if(!confirm(enUso?'Esta subcategoría tiene bloques cargados. Si la eliminás, esos bloques quedan en "'+c.nombre+'" sin subcategoría. ¿Continuar?':'¿Eliminar esta subcategoría?')) return;
+  c.subcategorias=(c.subcategorias||[]).filter(s=>s.id!==subId);
+  Object.keys(distribucionReal).forEach(d=>{
+    const e=getDistEntry(d);
+    if(e.bloques&&e.bloques.some(b=>b===catId+'|'+subId)){
+      e.bloques=e.bloques.map(b=>b===catId+'|'+subId?catId:b);
+      queueDistReal(d);
+    }
+  });
+  saveLocal(); queueChange('saveCategoriaGeneral',c);
+  renderCategoriasGeneralesConfig();
+  if(document.getElementById('view-distribucion').classList.contains('active')) renderDistribucion();
 }
 function addCategoriaGeneral(){
   const nombre=document.getElementById('newCategoriaGeneralNombre').value.trim();
@@ -823,7 +867,7 @@ function addCategoriaGeneral(){
 }
 function deleteCategoriaGeneral(id){
   const enUsoIdeal=distribucionIdeal.bloques.some(b=>b===id);
-  const enUsoReal=Object.keys(distribucionReal).some(d=>{const e=getDistEntry(d);return (e.bloques&&e.bloques.some(b=>b===id))||e.horas[id]!==undefined;});
+  const enUsoReal=Object.keys(distribucionReal).some(d=>{const e=getDistEntry(d);return (e.bloques&&e.bloques.some(b=>splitBlock(b).cat===id))||e.horas[id]!==undefined;});
   const msg=(enUsoIdeal||enUsoReal)
     ? 'Esta categoría se usa en la Distribución diaria. ¿Eliminarla igual? (los bloques que la usaban quedan sin asignar)'
     : '¿Eliminar esta categoría general?';
@@ -835,8 +879,8 @@ function deleteCategoriaGeneral(id){
   }
   Object.keys(distribucionReal).forEach(d=>{
     const e=getDistEntry(d);
-    if(e.bloques&&e.bloques.some(b=>b===id)){
-      e.bloques=e.bloques.map(b=>b===id?null:b);
+    if(e.bloques&&e.bloques.some(b=>splitBlock(b).cat===id)){
+      e.bloques=e.bloques.map(b=>splitBlock(b).cat===id?null:b);
       queueDistReal(d);
     }
   });
@@ -972,21 +1016,28 @@ function getDistEntry(dStr){
 }
 function countBloques(bloques){
   const counts={};
-  (bloques||[]).forEach(catId=>{ if(catId) counts[catId]=(counts[catId]||0)+0.5; });
+  (bloques||[]).forEach(v=>{ const s=splitBlock(v); if(s.cat) counts[s.cat]=(counts[s.cat]||0)+0.5; });
   return counts;
+}
+function countSubs(bloques){
+  const subs={};
+  (bloques||[]).forEach(v=>{ const s=splitBlock(v); if(s.cat&&s.sub){ (subs[s.cat]=subs[s.cat]||{})[s.sub]=((subs[s.cat]||{})[s.sub]||0)+0.5; } });
+  return subs;
 }
 function renderBlockGrid(elId,bloques,target){
   const el=document.getElementById(elId);
   if(!el) return;
   let html='';
   for(let i=0;i<48;i++){
-    const catId=bloques?bloques[i]:null;
+    const sp=splitBlock(bloques?bloques[i]:null);
+    const catId=sp.cat;
     const info=catId?getCatGeneralInfo(catId):null;
+    const label=info?(sp.sub?info.nombre+' · '+getSubInfo(catId,sp.sub).nombre:info.nombre):'— sin asignar —';
     const bg=info?catBg(info.color):'transparent';
     const color=info?info.color:'var(--muted)';
     html+='<div class="dist-block" style="background:'+bg+';color:'+color+'" onclick="openDistPicker('+i+',\''+target+'\')">'
       +'<span class="dist-block-time">'+distTimeLabel(i)+'</span>'
-      +'<span class="dist-block-cat">'+(info?info.nombre:'— sin asignar —')+'</span>'
+      +'<span class="dist-block-cat">'+label+'</span>'
       +'</div>';
   }
   el.innerHTML=html;
@@ -1020,7 +1071,13 @@ function openDistPicker(i,target){
   const list=document.getElementById('distPickerList');
   const sorted=[...categoriasGenerales].sort((a,b)=>a.nombre.localeCompare(b.nombre));
   let html='<button class="btn btn-ghost" style="justify-content:flex-start" onclick="setDistBlock(null)">— Vaciar bloque —</button>';
-  html+=sorted.map(c=>'<button class="btn" style="justify-content:flex-start;background:'+catBg(c.color)+';color:'+c.color+';border:1px solid '+c.color+'" onclick="setDistBlock(\''+c.id+'\')">'+c.nombre+'</button>').join('');
+  html+=sorted.map(c=>{
+    let h='<button class="btn" style="justify-content:flex-start;background:'+catBg(c.color)+';color:'+c.color+';border:1px solid '+c.color+'" onclick="setDistBlock(\''+c.id+'\')">'+c.nombre+'</button>';
+    if(distPickerTarget==='real') (c.subcategorias||[]).forEach(s=>{
+      h+='<button class="btn" style="justify-content:flex-start;margin-left:22px;background:transparent;color:'+c.color+';border:1px dashed '+c.color+'" onclick="setDistBlock(\''+c.id+'|'+s.id+'\')">↳ '+s.nombre+'</button>';
+    });
+    return h;
+  }).join('');
   list.innerHTML=html;
   document.getElementById('distPickerOverlay').classList.add('open');
 }
@@ -1078,6 +1135,7 @@ function renderDistReal(){
   const painted=!!(e.bloques&&e.bloques.some(b=>b));
   const legacy=!painted&&Object.keys(e.horas).length>0;
   const realCounts=painted?countBloques(e.bloques):(legacy?e.horas:{});
+  const realSubs=painted?countSubs(e.bloques):{};
 
   const el=document.getElementById('distRealForm');
   const cats=[...new Set([...Object.keys(idealCounts),...Object.keys(realCounts)])];
@@ -1102,6 +1160,7 @@ function renderDistReal(){
       +'<td style="text-align:right">'+fmtH(ideal)+'h</td>'
       +'<td style="text-align:right;font-weight:700">'+fmtH(real)+'h</td>'
       +'<td style="text-align:right;font-weight:700;color:'+diffColor+'">'+diffTxt+'</td></tr>'
+      +Object.keys(realSubs[catId]||{}).map(sid=>'<tr style="color:var(--muted);font-size:12px"><td style="padding:2px 0 2px 18px">↳ '+getSubInfo(catId,sid).nombre+'</td><td></td><td style="text-align:right">'+fmtH(realSubs[catId][sid])+'h</td><td></td></tr>').join('')
       +'<tr><td colspan="4" style="padding:0 0 6px"><div class="bar-track" style="height:6px"><div class="bar-fill" style="width:'+pct+'%;background:'+info.color+'"></div></div></td></tr>';
   });
   el.innerHTML=(legacy?'<p style="font-size:11px;color:var(--muted);margin-bottom:8px">Este día tiene horas cargadas a mano (antes de la grilla). Pintá los bloques para reemplazarlas.</p>':'')
